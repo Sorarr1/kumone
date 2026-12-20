@@ -349,9 +349,12 @@ final class PlayerService: ObservableObject {
         // re-renders it — and SwiftUI rebuilds the display list for the
         // whole tree each time — to move the thumb a fraction of a
         // pixel. Half a second is still smoother than the eye needs.
-        if abs(seconds - progress) > 0.45 {
-            progress = seconds
-            NowPlayingManager.shared.updateElapsed(seconds, rate: isPlaying ? 1 : 0)
+        // Keep the displayed position inside the track even if a decoder
+        // reports a few trailing samples past the metadata duration.
+        let display = duration > 0 ? min(max(seconds, 0), duration) : seconds
+        if abs(display - progress) > 0.45 {
+            progress = display
+            NowPlayingManager.shared.updateElapsed(display, rate: isPlaying ? 1 : 0)
         }
         if isPlaying, lastPlaybackCheckpoint.duration(to: .now) >= .seconds(20) {
             persistState()
@@ -520,23 +523,24 @@ final class PlayerService: ObservableObject {
     }
 
     func seek(to seconds: TimeInterval, completion: (@MainActor () -> Void)? = nil) {
-        progress = seconds
-        updateLyricsCursor(at: seconds)
+        let target = duration > 0 ? min(max(seconds, 0), duration) : max(seconds, 0)
+        progress = target
+        updateLyricsCursor(at: target)
         if usesAutoMixEngine {
             // The engine seeks synchronously; a deck that is not loaded yet
             // starts from `progress` when it is.
-            autoMixBackend?.seek(to: seconds)
-            NowPlayingManager.shared.updateElapsed(seconds, rate: isPlaying ? 1 : 0)
+            autoMixBackend?.seek(to: target)
+            NowPlayingManager.shared.updateElapsed(target, rate: isPlaying ? 1 : 0)
             persistState()
             completion?()
             return
         }
-        engine.seek(to: CMTime(seconds: seconds, preferredTimescale: 600),
+        engine.seek(to: CMTime(seconds: target, preferredTimescale: 600),
                     toleranceBefore: .zero, toleranceAfter: .zero) { _ in
             guard let completion else { return }
             Task { @MainActor in completion() }
         }
-        NowPlayingManager.shared.updateElapsed(seconds, rate: isPlaying ? 1 : 0)
+        NowPlayingManager.shared.updateElapsed(target, rate: isPlaying ? 1 : 0)
         persistState()
     }
 

@@ -209,6 +209,12 @@ final class AutoMixPlaybackBackend {
     /// The `.part` mirror the current stream is writing, wherever the song
     /// cache setting put it when the stream began (#241).
     private var streamingPartURL: URL? { didSet { publishFilesInUse() } }
+    /// A seek requested while the current track was a progressive stream whose
+    /// finished file had not landed yet. A byte-estimate stream seek lands off
+    /// the requested time on VBR/FLAC, so the request waits for the mirror
+    /// commit and is then served from the local file, sample-accurately.
+    private var pendingSeekTarget: TimeInterval?
+    private var pendingSeekRearm = false
     private(set) var currentAnalysis: TrackAnalysis?
     private var currentLyricTiming: TransitionPlanner.PlanContext.LyricTiming?
     private var loadGeneration = 0
@@ -419,6 +425,8 @@ final class AutoMixPlaybackBackend {
         currentDurationHint = nil
         currentLocalURL = nil
         streamingPartURL = nil
+        pendingSeekTarget = nil
+        pendingSeekRearm = false
         currentAnalysis = nil
         currentLyricTiming = nil
         deckFiles.removeAll()
@@ -469,6 +477,15 @@ final class AutoMixPlaybackBackend {
     func resume(from position: TimeInterval) {
         playWanted = true
         guard isLoaded else { return }
+        if let target = pendingSeekTarget, let local = currentLocalURL, !hasLocalFile {
+            let rearm = pendingSeekRearm
+            pendingSeekTarget = nil
+            pendingSeekRearm = false
+            isPaused = false
+            needsRecue = false
+            switchCurrentToLocal(file: local, to: target, rearm: rearm)
+            return
+        }
         if needsRecue {
             needsRecue = false
             // A stream re-cues itself from its transfer; seeking one would
@@ -494,8 +511,54 @@ final class AutoMixPlaybackBackend {
         // file and is re-armed below.
         let wasArmed = armedPlan != nil
         if wasArmed { disarm() }
+        if !hasLocalFile {
+            if let local = currentLocalURL {
+                if isPaused {
+                    // Switching sources resets the deck; resume will do the
+                    // actual load/play from the local file at this position.
+                    pendingSeekTarget = seconds
+                    pendingSeekRearm = pendingSeekRearm || wasArmed
+                } else {
+                    switchCurrentToLocal(file: local, to: seconds, rearm: wasArmed)
+                }
+                return
+            }
+            if currentKey != nil {
+                // Still streaming and not mirrored yet: keep the request until
+                // the completed file can be loaded at the exact time instead
+                // of guessing a byte offset. A second drag updates the target.
+                pendingSeekTarget = seconds
+                pendingSeekRearm = pendingSeekRearm || wasArmed
+                return
+            }
+        }
         engine.seek(deck: activeDeck, to: seconds)
         if wasArmed { armIfReady() }
+    }
+
+    /// Switch a progressively streamed current track onto its finished local
+    /// file at an exact position. Used by both an immediate seek after the
+    /// mirror committed and a seek that waited for it.
+    private func switchCurrentToLocal(file url: URL, to seconds: TimeInterval, rearm: Bool) {
+        if armedPlan != nil { disarm() }
+        do {
+            _ = try engine.loadFile(at: url, on: activeDeck, trimDB: 0,
+                                    peakDBFS: currentAnalysis?.peakDBFS)
+        } catch {
+            Self.log.error("Seek local file would not load \(url.lastPathComponent, privacy: .public): \(String(describing: error), privacy: .public)")
+            engine.seek(deck: activeDeck, to: seconds)
+            if rearm { armIfReady() }
+            return
+        }
+        hasLocalFile = true
+        deckFiles[activeDeck] = url
+        currentLocalURL = url
+        streamingPartURL = nil
+        needsRecue = false
+        host?.autoMixBufferingChanged(false)
+        engine.play(deck: activeDeck, from: seconds)
+        isPaused = false
+        if rearm { armIfReady() }
     }
 
     /// Repeat-one: start the current file over in place. False for a stream,
@@ -627,6 +690,12 @@ final class AutoMixPlaybackBackend {
         // Present the file now: a long analysis must not leave the hand-over
         // un-armed at the end of the song (`tick` arms it unanalyzed if so).
         prefetched = next
+        if settings.transitions, isAlbumSequential(target) {
+            // The album-in-sequence rule reads queue metadata only. Arm the
+            // gapless hand-over as soon as the file is here; waiting for the
+            // incoming analysis can otherwise leave the load until the tail.
+            armIfReady(allowingUnanalyzed: true)
+        }
         if let key = prepared.source.key, settings.analysis {
             next.analysis = await analysis(for: key, fileURL: local)
         }
@@ -702,6 +771,14 @@ final class AutoMixPlaybackBackend {
         let planned = plan(for: next, settings: settingsProvider())
         engine.replaceTransitionPlan(planned)
         armedPlan = planned
+    }
+
+    /// The album-in-sequence relation the planner will recognise once the pair
+    /// reaches `plan(for:)`: same real album, and adjacent in the listed queue.
+    private func isAlbumSequential(_ incoming: Track) -> Bool {
+        guard let currentTrack, currentTrack.album.id != 0,
+              currentTrack.album.id == incoming.album.id else { return false }
+        return host?.autoMixListedAdjacent(currentTrack, incoming) ?? false
     }
 
     private func plan(for next: PreparedNext, settings: Settings) -> PlannedTransition {
@@ -825,6 +902,12 @@ final class AutoMixPlaybackBackend {
                 // can start now instead of with the next track.
                 self.currentLocalURL = final
                 self.host?.autoMixCurrentFileDidLand(final)
+                if let target = self.pendingSeekTarget, !self.isPaused {
+                    let rearm = self.pendingSeekRearm
+                    self.pendingSeekTarget = nil
+                    self.pendingSeekRearm = false
+                    self.switchCurrentToLocal(file: final, to: target, rearm: rearm)
+                }
                 self.ensureCurrentAnalysis()
                 self.schedulePrefetch()
             }
@@ -852,6 +935,8 @@ final class AutoMixPlaybackBackend {
         isLoaded = true
         hasLocalFile = true
         isPaused = false
+        pendingSeekTarget = nil
+        pendingSeekRearm = false
         currentTrack = next.prepared.track
         currentKey = next.prepared.source.key
         currentDurationHint = next.prepared.source.durationHint
