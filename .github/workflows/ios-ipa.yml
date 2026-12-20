@@ -3,11 +3,11 @@ name: Build unsigned iOS IPA
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   ios-ipa:
-    # GitHub-hosted macOS 26 image, which carries Xcode 26+.
-    # If your fork cannot use this image, replace it with another
-    # GitHub-hosted macOS label whose Xcode is 26 or newer.
     runs-on: macos-26
     timeout-minutes: 60
     steps:
@@ -18,11 +18,12 @@ jobs:
 
       - name: Build the iOS app unsigned
         run: |
+          BUILD_NUMBER=$((1000 + GITHUB_RUN_NUMBER))
           xcodebuild -workspace ios/KumoneIOS.xcworkspace -scheme KumoneIOS \
             -configuration Release -destination 'generic/platform=iOS' \
             -derivedDataPath "$RUNNER_TEMP/ios-dd" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-            MARKETING_VERSION=0.4.2 CURRENT_PROJECT_VERSION=1001 \
+            MARKETING_VERSION=0.4.2 CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
             build
 
       - name: Package as IPA
@@ -34,8 +35,16 @@ jobs:
           (cd "$RUNNER_TEMP/payload" && zip -qry "$GITHUB_WORKSPACE/dist/Kumone-custom-iOS.ipa" Payload)
           ls -lh dist/Kumone-custom-iOS.ipa
 
-      - uses: actions/upload-artifact@v6
-        with:
-          name: kumone-ios-ipa
-          path: dist/Kumone-custom-iOS.ipa
-          if-no-files-found: error
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: custom-build-${{ github.run_number }}
+        run: |
+          NOTES="Unsigned iPhone build from ${GITHUB_SHA} on ${GITHUB_REF_NAME}. Sign it with your own Apple ID (Sideloadly / AltStore / SideStore) before installing."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/Kumone-custom-iOS.ipa --clobber
+          else
+            gh release create "$TAG" dist/Kumone-custom-iOS.ipa \
+              --title "Kumone Custom build ${GITHUB_RUN_NUMBER}" \
+              --notes "$NOTES" --latest
+          fi
