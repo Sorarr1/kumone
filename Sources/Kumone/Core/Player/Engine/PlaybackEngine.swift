@@ -455,6 +455,9 @@ final class PlaybackEngine: @unchecked Sendable {
     /// Slack the fallback crossfade needs beyond its own length; below this
     /// the fallback is `.gapless` instead.
     private static let fallbackCrossfadeHeadroom: TimeInterval = 3
+    /// How long before the outgoing track ends a converted-file incoming deck
+    /// starts feeding chunks into its stopped node for a gapless hand-over.
+    private static let gaplessFeederPrerollLead: TimeInterval = 3
 
     // MARK: - Transition state
 
@@ -499,6 +502,10 @@ final class PlaybackEngine: @unchecked Sendable {
         /// stopped node, waiting for the tail's `play(at:)`. Always false for a
         /// `.file` incoming deck, which is cued in one call at the tail itself.
         var tailPrerolled = false
+        /// A converted-file incoming deck has had its feeder started from 0
+        /// for an approaching gapless seam and is holding chunks on a stopped
+        /// node, waiting for `armGaplessLocked` to release it on the host clock.
+        var gaplessFeederPrerolled = false
         /// The tail-end output-tap capture has been started. Its own flag
         /// rather than `tailPrerolled`'s, because a `.file` incoming deck is
         /// never pre-rolled and the capture has to cover that hand-back too.
@@ -1630,6 +1637,13 @@ final class PlaybackEngine: @unchecked Sendable {
                let signature = TransitionSegment.Signature(plan: resolved.plan),
                signature == segment.signature {
                 state.segment = segment
+            }
+            if tr.gaplessFeederPrerolled {
+                if case .gapless = resolved.plan {
+                    state.gaplessFeederPrerolled = true
+                } else {
+                    self.stopGaplessFeederPrerollLocked(tr)
+                }
             }
             self.transition = state
             PlaybackJournal.note(
@@ -4370,6 +4384,11 @@ final class PlaybackEngine: @unchecked Sendable {
             // pre-seek position; undo it and let the wait tick re-arm.
             disarmGaplessLocked()
         }
+        if tr.phase == .waiting, tr.gaplessFeederPrerolled {
+            // A converted-file feeder was pre-rolling against the old
+            // position; stop it and let the wait tick cue it again.
+            stopGaplessFeederPrerollLocked(tr)
+        }
         if tr.phase == .segmentArmed {
             // Same story: the segment is pinned to a render time derived from
             // where the playhead was. Re-armed by the wait tick if the plan
@@ -4476,8 +4495,18 @@ final class PlaybackEngine: @unchecked Sendable {
             let rate = Double(max(from.timePitch.rate, 0.01))
             let remaining = (duration - position) / rate
             adjustWaitTimerLocked(remaining: remaining)
+            let to = deckStates[tr.to]!
+            if case .convertedFile(let feeder) = to.source,
+               !tr.gaplessFeederPrerolled,
+               remaining <= Self.gaplessFeederPrerollLead {
+                tr.gaplessFeederPrerolled = true
+                prerollIncomingFeederLocked(to, feeder: feeder, at: 0)
+                PlaybackJournal.note(
+                    "gapless feeder preroll \(tr.from.rawValue)→\(tr.to.rawValue) "
+                        + "remaining=\(String(format: "%.2f", remaining))")
+            }
             if remaining <= 1.0 {
-                armGaplessLocked(tr, startingIn: max(remaining, 0))
+                armGaplessLocked(tr, duration: duration, startingIn: max(remaining, 0))
             }
         case .crossfade, .beatMatched:
             guard let outPoint = tr.plan.outPoint else { return }
@@ -4640,36 +4669,60 @@ final class PlaybackEngine: @unchecked Sendable {
             interval: (ramping || remaining <= 2) ? tickInterval : slowTickInterval)
     }
 
-    /// Undo an armed gapless hand-over (incoming deck scheduled on the host
-    /// clock) without touching its loaded file; the wait tick re-arms later.
-    private func disarmGaplessLocked() {
-        guard let tr = transition, tr.phase == .armed else { return }
+    /// Undo a gapless feeder pre-roll (converted-file incoming deck) before
+    /// the hand-over is armed or after a seek/cancel. The deck's source stays
+    /// loaded; the next wait tick can pre-roll it again.
+    private func stopGaplessFeederPrerollLocked(_ tr: TransitionState) {
+        guard tr.gaplessFeederPrerolled else { return }
+        tr.gaplessFeederPrerolled = false
         let to = deckStates[tr.to]!
         to.generation += 1
+        if case .convertedFile(let feeder) = to.source { feeder.stop() }
         to.player.stop()
-        to.isPlaying = false
-        // The release this deck was waiting for is gone with the stop; a flag
-        // left behind would make `startNodeIfNeededLocked` refuse the deck.
+        to.pendingStreamBuffers = 0
+        to.streamEnded = false
+        to.streamStalled = false
+        to.feederStarved = false
         to.hostScheduledStart = false
         to.startCheck = nil
         to.scheduledStartHostTime = nil
         to.startOffset = 0
         to.lastKnownPosition = 0
+    }
+
+    /// Undo an armed gapless hand-over (incoming deck scheduled on the host
+    /// clock) without touching its loaded file; the wait tick re-arms later.
+    private func disarmGaplessLocked() {
+        guard let tr = transition, tr.phase == .armed else { return }
+        let to = deckStates[tr.to]!
+        if tr.gaplessFeederPrerolled {
+            stopGaplessFeederPrerollLocked(tr)
+        } else {
+            to.generation += 1
+            to.player.stop()
+            // The release this deck was waiting for is gone with the stop; a flag
+            // left behind would make `startNodeIfNeededLocked` refuse the deck.
+            to.hostScheduledStart = false
+            to.startCheck = nil
+            to.scheduledStartHostTime = nil
+            to.startOffset = 0
+            to.lastKnownPosition = 0
+        }
+        to.isPlaying = false
         tr.phase = .waiting
     }
 
-    private func armGaplessLocked(_ tr: TransitionState, startingIn seconds: TimeInterval) {
+    private func armGaplessLocked(_ tr: TransitionState, duration: TimeInterval,
+                                  startingIn seconds: TimeInterval) {
+        let from = deckStates[tr.from]!
         let to = deckStates[tr.to]!
-        let file: AVAudioFile
         switch to.source {
-        case .file(let loaded):
-            file = loaded
+        case .file(let file):
+            scheduleSegmentLocked(to, file: file, from: 0, deck: tr.to, .gaplessArm)
         case .convertedFile:
-            // Host-clock arming is only implemented for a direct file deck.
-            // Leave the plan waiting: the outgoing drain then starts the
-            // converted feeder through handleFromDeckDrainedLocked, instead
-            // of dropping the seam and reloading the track through the host.
-            return
+            // `transitionWaitTickLocked` pre-rolled the feeder; its chunks are
+            // already queued on the stopped node, waiting for this release.
+            guard tr.gaplessFeederPrerolled, to.pendingStreamBuffers > 0 else { return }
         case .stream, .none:
             // Contract violation: the to deck was not loaded. Drop the plan;
             // the from deck will finish naturally and emit deckFinished.
@@ -4677,12 +4730,41 @@ final class PlaybackEngine: @unchecked Sendable {
             stopTransitionTimerLocked()
             return
         }
-        scheduleSegmentLocked(to, file: file, from: 0, deck: tr.to, .gaplessArm)
         setFaderLocked(to, 1, .gaplessArm)
         to.isPlaying = true
-        let startHost = mach_absolute_time() &+ AVAudioTime.hostTime(forSeconds: seconds)
+        let startHost = gaplessEndHostTime(from: from, duration: duration,
+                                           fallbackAfter: seconds)
         playOnHostClockLocked(to, at: AVAudioTime(hostTime: startHost), from: 0, .gaplessArm)
+        if case .convertedFile = to.source {
+            // The pre-roll set this to keep chunks piling; the node is now
+            // scheduled on the host clock, so normal start checks resume.
+            to.hostScheduledStart = false
+        }
         tr.phase = .armed
+    }
+
+    /// Host time at which the outgoing deck's player clock reaches the end of
+    /// the track. Extrapolating `nodeTime(forPlayerTime:)` from the last render
+    /// cycle is exact where "now + duration − position" misses the interval
+    /// since that render cycle (up to one quantum). Both decks share the graph
+    /// chain, so the splice path's head-latency compensation cancels out here.
+    private func gaplessEndHostTime(from state: DeckState, duration: TimeInterval,
+                                    fallbackAfter seconds: TimeInterval) -> UInt64 {
+        let now = mach_absolute_time()
+        let sampleRate = graphFormat.sampleRate
+        let endFrame = AVAudioFramePosition(((duration - state.startOffset) * sampleRate).rounded())
+        if endFrame >= 0,
+           let end = state.player.nodeTime(forPlayerTime: AVAudioTime(sampleTime: endFrame,
+                                                                    atRate: sampleRate)),
+           end.isHostTimeValid {
+            let ahead = end.hostTime >= now
+                ? AVAudioTime.seconds(forHostTime: end.hostTime &- now)
+                : -AVAudioTime.seconds(forHostTime: now &- end.hostTime)
+            let rate = Double(max(state.timePitch.rate, 0.01))
+            let lead = SeamRelease.lead(rawLead: ahead, deckRate: rate, compensation: 0)
+            return now &+ AVAudioTime.hostTime(forSeconds: lead)
+        }
+        return now &+ AVAudioTime.hostTime(forSeconds: max(seconds, 0))
     }
 
     private func beginOverlapLocked(_ tr: TransitionState) {
@@ -5526,7 +5608,9 @@ final class PlaybackEngine: @unchecked Sendable {
         switch tr.phase {
         case .waiting:
             // Nothing audible has changed decks. Any tempo glide went back to
-            // unity with the `transition = nil` above.
+            // unity with the `transition = nil` above. A converted incoming
+            // deck may already be pre-rolling chunks for the seam; stop it.
+            stopGaplessFeederPrerollLocked(tr)
             break
         case .segmentArmed:
             // Nothing has been handed over yet; take the segment back off the
@@ -5553,6 +5637,9 @@ final class PlaybackEngine: @unchecked Sendable {
             // outgoing deck. The fader goes down before the stop and stays
             // down for the same reason resetDeckLocked parks a deck silent —
             // stop() leaves ~200 ms draining out of the chain.
+            if tr.gaplessFeederPrerolled {
+                stopGaplessFeederPrerollLocked(tr)
+            }
             to.generation += 1
             hardSilenceFaderLocked(to)
             trace.record(.stop, to.traceDeck, .cancelUnramp,
