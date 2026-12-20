@@ -220,6 +220,11 @@ final class NowPlayingQueueListView: UIView, UICollectionViewDelegate {
                          image: UIImage(systemName: "text.line.first.and.arrowtriangle.forward")) { _ in
                     PlayerService.shared.addToPlayNext(track)
                 },
+                UIAction(title: String(localized: "复制歌名"),
+                         image: UIImage(systemName: "doc.on.doc")) { _ in
+                    Platform.copyToPasteboard(string: track.name)
+                    ToastCenter.shared.show(String(localized: "歌名已复制"))
+                },
                 UIAction(title: String(localized: "移除"), image: UIImage(systemName: "xmark"), attributes: .destructive) { _ in
                     PlayerService.shared.removeUpcoming(at: index, matching: trackID)
                 },

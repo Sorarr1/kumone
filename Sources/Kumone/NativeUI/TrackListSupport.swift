@@ -142,7 +142,7 @@ enum TrackMenuBuilder {
                 AppRouter.shared.open(.album(track.album.id))
             }))
         }
-        for artist in track.artists.filter({ $0.id > 0 && !$0.name.isEmpty }).prefix(3) {
+        for artist in track.artists.filter({ $0.id > 0 && !$0.name.isEmpty }) {
             navigation.append(.action(.init(title: String(localized: "查看歌手：\(artist.name)"), symbol: "person") {
                 AppRouter.shared.open(.artist(artist.id))
             }))
@@ -152,6 +152,10 @@ enum TrackMenuBuilder {
             entries += navigation
         }
         entries.append(.separator)
+        entries.append(.action(.init(title: String(localized: "复制歌名"), symbol: "doc.on.doc") {
+            Platform.copyToPasteboard(string: track.name)
+            ToastCenter.shared.show(String(localized: "歌名已复制"))
+        }))
         entries.append(.action(.init(title: String(localized: "复制链接"), symbol: "link") {
             ShareLinks.copy(ShareLinks.url(for: track))
         }))
@@ -187,6 +191,10 @@ enum TrackMenuBuilder {
             }))
         }
         entries.append(.separator)
+        entries.append(.action(.init(title: String(localized: "复制歌名"), symbol: "doc.on.doc") {
+            Platform.copyToPasteboard(string: track.name)
+            ToastCenter.shared.show(String(localized: "歌名已复制"))
+        }))
         entries.append(.action(.init(title: String(localized: "复制链接"), symbol: "link") {
             ShareLinks.copy(ShareLinks.url(for: track))
         }))

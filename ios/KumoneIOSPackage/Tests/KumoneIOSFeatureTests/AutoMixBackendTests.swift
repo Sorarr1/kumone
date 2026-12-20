@@ -316,7 +316,7 @@ private final class ScriptedEngine: AutoMixDeckEngine, @unchecked Sendable {
         return durations[url] ?? 200
     }
     func startStreaming(from remote: URL, formatHint: String?, writingTo partURL: URL,
-                        on deck: Deck, trimDB: Double) {
+                        on deck: Deck, trimDB: Double, durationHint: TimeInterval?) {
         loaded[deck] = remote
     }
     func play(deck: Deck, from seconds: TimeInterval) {

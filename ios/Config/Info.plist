@@ -14,9 +14,10 @@
          Shared.xcconfig in favour of this flat, correct declaration. -->
     <key>UILaunchScreen</key>
     <dict/>
-    <!-- Distribution channel, substituted from KUMONE_DISTRIBUTION: sideload by
-         default (Shared.xcconfig), testflight from TestFlight.xcconfig. Read by
-         DistributionChannel to decide whether the in-app updater may run. -->
+    <!-- Distribution channel, substituted from KUMONE_DISTRIBUTION: custom in
+         this personal build (no upstream self-updater), testflight from
+         TestFlight.xcconfig. Read by DistributionChannel to decide whether the
+         in-app updater may run. -->
     <key>KumoneDistribution</key>
     <string>$(KUMONE_DISTRIBUTION)</string>
     <key>UIBackgroundModes</key>
@@ -30,16 +31,17 @@
     <true/>
     <key>LSSupportsOpeningDocumentsInPlace</key>
     <true/>
-    <!-- Kumone's own links, kumone://playlist/123 and the like, open the page
-         they name (#160). -->
+    <!-- Custom build's own links, kumonecustom://playlist/123 and the like,
+         open the page they name. A separate scheme avoids fighting the
+         official app for kumone:// links when both are installed. -->
     <key>CFBundleURLTypes</key>
     <array>
         <dict>
             <key>CFBundleURLName</key>
-            <string>app.kumone.link</string>
+            <string>app.kumonecustom.link</string>
             <key>CFBundleURLSchemes</key>
             <array>
-                <string>kumone</string>
+                <string>kumonecustom</string>
             </array>
         </dict>
     </array>

@@ -12,7 +12,7 @@ import Foundation
 /// - `https://<web host>/playlist?id=123&userid=456` and other extra parameters
 /// - `https://<web host>/playlist/123/456/?userid=…`
 /// - the mobile pages, `https://y.<web host>/m/playlist?id=123`
-/// - Kumone's own `kumone://playlist/123` (or `kumone://playlist?id=123`)
+/// - Kumone's own `kumonecustom://playlist/123` (or `kumonecustom://playlist?id=123`)
 ///
 /// Short links, `https://<short host>/AbCd`, name no page until followed:
 /// `MusicLinkResolver` follows them.
@@ -26,7 +26,7 @@ enum MusicLink: Hashable {
     /// A podcast episode.
     case program(Int)
 
-    static let appScheme = "kumone"
+    static let appScheme = "kumonecustom"
 
     var id: Int {
         switch self {
@@ -52,7 +52,7 @@ enum MusicLink: Hashable {
     /// hosts are configured.
     var webURL: URL? { Upstream.webURL("/\(pathName)?id=\(id)") }
 
-    /// Kumone's own link, `kumone://<page>/<id>`, for opening the page in Kumone.
+    /// Kumone's own link, `kumonecustom://<page>/<id>`, for opening the page in Kumone.
     var appURL: URL { URL(string: "\(Self.appScheme)://\(pathName)/\(id)")! }
 
     /// The link to a track: its podcast episode when it is one, else the song.

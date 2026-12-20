@@ -92,7 +92,7 @@ protocol AutoMixDeckEngine: AnyObject {
     func setOutputSampleSink(_ block: (@Sendable (AVAudioPCMBuffer) -> Void)?)
     func loadFile(at url: URL, on deck: Deck, trimDB: Double, peakDBFS: Double?) throws -> TimeInterval
     func startStreaming(from remote: URL, formatHint: String?, writingTo partURL: URL,
-                        on deck: Deck, trimDB: Double)
+                        on deck: Deck, trimDB: Double, durationHint: TimeInterval?)
     func play(deck: Deck, from seconds: TimeInterval)
     func pause()
     func resume()
@@ -118,8 +118,9 @@ extension PlaybackEngine: AutoMixDeckEngine {}
 /// queue tracks, analysis, loudness compensation — for a host player that
 /// keeps everything else (queue, lyrics, scrobbling, Now Playing).
 ///
-/// iOS's `PlayerService` switches to it while AutoMix is on and back to its
-/// `AVPlayer` when AutoMix is off. The seam rules are `AutoMixPlanning`'s, the
+/// iOS's `PlayerService` uses it as its player whether AutoMix is on or off;
+/// AutoMix switches planned hand-overs, analysis and loudness compensation on
+/// top of its ordinary gapless hand-over. The seam rules are `AutoMixPlanning`'s, the
 /// same ones macOS plans with. What it deliberately does not carry from macOS:
 /// stems (MLX is macOS-only), the score pre-render (scores ship disabled), the
 /// AutoMix queue order and the debug panel.
@@ -344,7 +345,8 @@ final class AutoMixPlaybackBackend {
             host?.autoMixBufferingChanged(true)
             engine.startStreaming(from: remote, formatHint: source.key?.fileExtension
                                     ?? (remote.pathExtension.isEmpty ? "mp3" : remote.pathExtension),
-                                  writingTo: partURL, on: activeDeck, trimDB: 0)
+                                  writingTo: partURL, on: activeDeck, trimDB: 0,
+                                  durationHint: source.durationHint)
             isLoaded = true
             hasLocalFile = false
             isPaused = false
@@ -662,8 +664,15 @@ final class AutoMixPlaybackBackend {
             return
         }
         let incoming = activeDeck.other
+        let planned = plan(for: next, settings: settings)
+        // An album in sequence is played exactly as recorded: the plan is
+        // `.gapless`, and the incoming deck is loaded without loudness trim so
+        // the seam has no AutoMix processing left on it at all.
+        let trim = planned.style.intent?.class == .standDown
+            ? 0
+            : trimDB(for: next.analysis, settings: settings)
         guard (try? engine.loadFile(at: next.localURL, on: incoming,
-                                    trimDB: trimDB(for: next.analysis, settings: settings),
+                                    trimDB: trim,
                                     peakDBFS: next.analysis?.peakDBFS)) != nil else {
             Self.log.error("AutoMix idle deck would not load the next track")
             prefetched = nil
@@ -671,7 +680,6 @@ final class AutoMixPlaybackBackend {
             return
         }
         deckFiles[incoming] = next.localURL
-        let planned = plan(for: next, settings: settings)
         engine.scheduleTransition(planned, from: activeDeck, to: incoming)
         armedPlan = planned
         pendingTrack = next.prepared.track

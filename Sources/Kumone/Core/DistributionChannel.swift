@@ -7,6 +7,9 @@ import Foundation
 /// that path (App Review 2.5.2); they update through Apple instead.
 enum DistributionChannel: String, Sendable {
     case sideload
+    /// A personal/custom build: no upstream self-updater, since the official
+    /// IPA is a different app under a different bundle identifier.
+    case custom
     case testFlight = "testflight"
     case appStore = "appstore"
 

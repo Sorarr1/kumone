@@ -7,10 +7,13 @@
 // Project Identity
 // ==========================================
 PRODUCT_NAME = KumoneIOS
-PRODUCT_BUNDLE_IDENTIFIER = sb.moe.kumone-ios
+// Custom personal build: a distinct bundle ID keeps it installable next to the
+// official Kumone app, with its own container, defaults and keychain items.
+// Change this if your Apple account reports the App ID as already taken.
+PRODUCT_BUNDLE_IDENTIFIER = com.kumonecustom.ios
 // PRODUCT_DISPLAY_NAME is not a real build setting; the Home Screen
 // name comes from CFBundleDisplayName.
-INFOPLIST_KEY_CFBundleDisplayName = Kumone
+INFOPLIST_KEY_CFBundleDisplayName = Kumone Custom
 MARKETING_VERSION = 0.1.0
 CURRENT_PROJECT_VERSION = 13
 DEVELOPMENT_TEAM =
@@ -38,9 +41,10 @@ GENERATE_INFOPLIST_FILE = YES
 KUMONE_INFOPLIST_FILE = Config/Info.plist
 INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
 INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = UIInterfaceOrientationLandscapeRight UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown
-// Written into Info.plist as KumoneDistribution; see DistributionChannel.
-// TestFlight.xcconfig overrides it.
-KUMONE_DISTRIBUTION = sideload
+// Custom personal build: hides the upstream in-app updater so it can never
+// download and install the official IPA (which would also be a different app
+// now that the bundle ID is separate).
+KUMONE_DISTRIBUTION = custom
 
 // ==========================================
 // Entitlements

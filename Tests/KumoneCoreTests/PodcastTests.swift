@@ -319,6 +319,6 @@ struct PodcastTests {
     }
 
     @Test func podcastLinksOpenThePodcastPage() throws {
-        #expect(MusicLink(url: URL(string: "kumone://djradio/1230174483")!) == .radio(1230174483))
+        #expect(MusicLink(url: URL(string: "kumonecustom://djradio/1230174483")!) == .radio(1230174483))
     }
 }

@@ -52,6 +52,10 @@ enum NowPlayingTrackMenu {
             presentAddToPlaylist(track, from: anchor)
         })
 
+        let copyName = UIAction(title: String(localized: "复制歌名"), image: UIImage(systemName: "doc.on.doc")) { _ in
+            Platform.copyToPasteboard(string: track.name)
+            ToastCenter.shared.show(String(localized: "歌名已复制"))
+        }
         let copy = UIAction(title: String(localized: "复制链接"), image: UIImage(systemName: "link")) { _ in
             Platform.copyToPasteboard(string: Upstream.songPageURL(id: track.id)?.absoluteString ?? "")
             ToastCenter.shared.show(String(localized: "链接已复制"))
@@ -60,7 +64,7 @@ enum NowPlayingTrackMenu {
             UIMenu(options: .displayInline, children: first),
             UIMenu(options: .displayInline, children: second),
             UIMenu(options: .displayInline, children: [sleepTimerMenu()]),
-            UIMenu(options: .displayInline, children: [copy]),
+            UIMenu(options: .displayInline, children: [copyName, copy]),
         ]
     }
 

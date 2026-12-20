@@ -126,9 +126,9 @@ struct CommentThreadsTests {
         let short = try #require(Upstream.shortLinkHost)
         #expect(MusicLinkOpener.containsLink("https://\(web)/playlist?id=3778678"))
         #expect(MusicLinkOpener.containsLink("分享周杰伦的歌单《晴天》: https://\(short)/AbCd (@歌单)"))
-        #expect(MusicLinkOpener.containsLink("kumone://album/32311"))
+        #expect(MusicLinkOpener.containsLink("kumonecustom://album/32311"))
         #expect(!MusicLinkOpener.containsLink("周杰伦 晴天"))
         #expect(!MusicLinkOpener.containsLink("https://example.com/playlist?id=1"))
-        #expect(MusicLinkOpener.immediateLink(in: "kumone://artist/6452") == .artist(6452))
+        #expect(MusicLinkOpener.immediateLink(in: "kumonecustom://artist/6452") == .artist(6452))
     }
 }

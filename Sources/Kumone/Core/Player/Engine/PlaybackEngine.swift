@@ -322,6 +322,11 @@ final class PlaybackEngine: @unchecked Sendable {
         var pendingStreamBuffers = 0
         var streamStalled = false
         var streamEnded = false
+        /// The service's own duration for this stream, when it supplied one.
+        /// Unlike `ProgressiveLoader.estimatedDuration` (a CBR byte estimate
+        /// that is seconds off on VBR), this is safe to arm a gapless seam
+        /// from: the incoming deck's clock is scheduled in host time against it.
+        var streamDurationHint: TimeInterval?
         /// A converted-file deck has been reported starved and no chunk has
         /// been queued on its node since. One episode is one line; see
         /// `checkFeederStarvationLocked`.
@@ -807,7 +812,7 @@ final class PlaybackEngine: @unchecked Sendable {
     /// parameter exists so the stream path cannot silently diverge from the
     /// file path if that ever changes.
     func startStreaming(from remote: URL, formatHint: String?, writingTo partURL: URL,
-                        on deck: Deck, trimDB: Double = 0) {
+                        on deck: Deck, trimDB: Double = 0, durationHint: TimeInterval? = nil) {
         readMirror.withLock {
             $0.positions[deck] = 0
             $0.durations[deck] = nil
@@ -816,6 +821,7 @@ final class PlaybackEngine: @unchecked Sendable {
             let state = self.deckStates[deck]!
             self.invalidateTransitionLocked(touching: deck)
             self.resetDeckLocked(state)
+            state.streamDurationHint = (durationHint ?? 0) > 0 ? durationHint : nil
             state.trim = LoudnessCompensation.gain(fromDB: trimDB)
             let loader = ProgressiveLoader(remoteURL: remote, formatHint: formatHint,
                                            partURL: partURL, output: self.graphFormat,
@@ -4035,6 +4041,7 @@ final class PlaybackEngine: @unchecked Sendable {
         state.streamStalled = false
         state.feederStarved = false
         state.streamEnded = false
+        state.streamDurationHint = nil
         // Including the echo-tail path, which keeps the fader where the overlap
         // left it: nothing may *raise* it from here either.
         state.outOfService = true
@@ -4114,7 +4121,7 @@ final class PlaybackEngine: @unchecked Sendable {
         case .convertedFile(let feeder):
             return feeder.duration
         case .stream(let loader):
-            return loader.estimatedDuration
+            return state.streamDurationHint ?? loader.estimatedDuration
         case .none:
             return nil
         }
@@ -4451,11 +4458,20 @@ final class PlaybackEngine: @unchecked Sendable {
             // Arm the incoming deck shortly before the outgoing one ends.
             // scheduleSegment completion callbacks are not sample-accurate,
             // so the handover uses play(at:) on the shared host clock.
-            // Streamed decks only have a CBR byte-estimate duration (off by
-            // seconds on VBR) — never arm from it; the drain fallback in
-            // handleFromDeckDrainedLocked covers them with a tiny gap.
-            guard case .file = from.source else { return }
-            guard let duration = durationLocked(from) else { return }
+            // A streamed deck has only a CBR byte-estimate (off by seconds on
+            // VBR), so it is armed only from the service's duration hint;
+            // otherwise the drain fallback in handleFromDeckDrainedLocked
+            // covers it with a tiny gap.
+            let duration: TimeInterval?
+            switch from.source {
+            case .file, .convertedFile:
+                duration = durationLocked(from)
+            case .stream:
+                duration = from.streamDurationHint
+            case .none:
+                duration = nil
+            }
+            guard let duration, duration > 0 else { return }
             let position = livePositionLocked(from)
             let rate = Double(max(from.timePitch.rate, 0.01))
             let remaining = (duration - position) / rate
@@ -4644,7 +4660,17 @@ final class PlaybackEngine: @unchecked Sendable {
 
     private func armGaplessLocked(_ tr: TransitionState, startingIn seconds: TimeInterval) {
         let to = deckStates[tr.to]!
-        guard case .file(let file) = to.source else {
+        let file: AVAudioFile
+        switch to.source {
+        case .file(let loaded):
+            file = loaded
+        case .convertedFile:
+            // Host-clock arming is only implemented for a direct file deck.
+            // Leave the plan waiting: the outgoing drain then starts the
+            // converted feeder through handleFromDeckDrainedLocked, instead
+            // of dropping the seam and reloading the track through the host.
+            return
+        case .stream, .none:
             // Contract violation: the to deck was not loaded. Drop the plan;
             // the from deck will finish naturally and emit deckFinished.
             transition = nil

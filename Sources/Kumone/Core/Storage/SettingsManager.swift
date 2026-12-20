@@ -371,9 +371,9 @@ final class SettingsManager: ObservableObject {
     /// sometimes network (the order's candidates) and sometimes GPU (stems),
     /// so it does not turn itself on.
     ///
-    /// On iOS it also picks the player: on, playback moves from `AVPlayer` to
-    /// the dual-deck engine (`AutoMixPlaybackBackend`); off, iOS keeps its
-    /// `AVPlayer` path exactly as it was (#222).
+    /// On iOS the dual-deck engine is the player in both modes; AutoMix only
+    /// picks the seam policy (transitions on/off), analysis and loudness
+    /// compensation. Off still gives gapless playback through that engine.
     @Published var automixEnabled: Bool {
         didSet { UserDefaults.standard.set(automixEnabled, forKey: Keys.automix) }
     }

@@ -16,4 +16,9 @@ struct DistributionChannelTests {
         #expect(!DistributionChannel(infoValue: "testflight").allowsSelfUpdate)
         #expect(!DistributionChannel(infoValue: "appstore").allowsSelfUpdate)
     }
+
+    @Test func customBuildDisablesUpstreamSelfUpdate() {
+        #expect(DistributionChannel(infoValue: "custom") == .custom)
+        #expect(!DistributionChannel(infoValue: "custom").allowsSelfUpdate)
+    }
 }

@@ -1483,7 +1483,8 @@ final class PlayerService: ObservableObject {
         // Buffering until the first decoded chunk lands (streamResumed).
         isBuffering = true
         engine.startStreaming(from: resolved.url, formatHint: key.fileExtension,
-                              writingTo: partURL, on: activeDeck)
+                              writingTo: partURL, on: activeDeck,
+                              durationHint: resolved.durationMS.map { TimeInterval($0) / 1000 })
         engine.play(deck: activeDeck, from: 0)
         isPlaying = true
         AudioSpectrum.shared.markTapped()

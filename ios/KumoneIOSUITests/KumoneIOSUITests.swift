@@ -183,19 +183,19 @@ private struct ShellTour {
             tapTab(["精选", "Explore"])
             sleep(4)
             fling("62-shelf-explore", rows: [0.16, 0.2, 0.24])
-            open("kumone://album/32311")
+            open("kumonecustom://album/32311")
             for _ in 0..<3 { app.swipeUp(velocity: .fast) }
             sleep(2)
             fling("63-shelf-album", rows: [0.55, 0.7])
-            open("kumone://artist/6452")
+            open("kumonecustom://artist/6452")
             app.swipeUp(velocity: .slow)
             sleep(2)
             fling("64-shelf-artist", rows: [0.35, 0.6])
             searchTour(query: "周杰伦", flingShelves: true)
         }
         if steps.contains("openurl") {
-            // A kumone:// link opens the page it names (#160).
-            XCUIDevice.shared.system.open(URL(string: "kumone://playlist/3778678")!)
+            // A kumonecustom:// link opens the page it names (#160).
+            XCUIDevice.shared.system.open(URL(string: "kumonecustom://playlist/3778678")!)
             let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
             let open = springboard.buttons.matching(NSPredicate(format: "label IN %@", ["Open", "打开"])).firstMatch
             if open.waitForExistence(timeout: 5) { open.tap() }

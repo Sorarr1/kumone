@@ -184,14 +184,12 @@ final class PlayerService: ObservableObject {
 
     // MARK: - AutoMix engine (#222)
 
-    /// The dual-deck engine that plays while AutoMix is on. Created the first
-    /// time AutoMix plays and kept, suspended, after it is turned off — an
-    /// AutoMix-off listener never has an `AVAudioEngine` at all.
+    /// The dual-deck engine that carries iOS playback in both AutoMix modes.
+    /// Created on the first load and kept for the life of the process.
     private var autoMixBackend: AutoMixPlaybackBackend?
-    /// Which player carries the song: the engine while AutoMix is on, the
-    /// `AVPlayer` (`engine`) otherwise. Follows the setting through
-    /// `handleBackendModeChange`, never on its own.
-    private var usesAutoMixEngine = false
+    /// The dual-deck engine is the player whether AutoMix is on or off; the
+    /// name survives from #222 and the remaining checks keep their old shape.
+    private var usesAutoMixEngine = true
     private var autoMixObservations: Set<AnyCancellable> = []
     /// Where the engine is streaming the current track from, and the length
     /// the service gave, for the failure path's one reload.
@@ -246,10 +244,10 @@ final class PlayerService: ObservableObject {
     private var pendingAutoAdvance = false
     private var currentWasAdvanced = false
 
-    // MARK: - Queue prefetch (song cache)
+    // MARK: - Queue prefetch (engine next-track preparation)
 
-    /// Fills the cache with the next few songs while the network is free.
-    private let queuePrefetcher = QueuePrefetcher()
+    // The dual-deck engine downloads the next track whole into its own cache;
+    // these observations only wake it when the queue or a setting changes.
     private var prefetchObservations: Set<AnyCancellable> = []
     private var prefetchUpdateScheduled = false
 
@@ -1501,24 +1499,9 @@ final class PlayerService: ObservableObject {
     }
 
     private func updatePrefetch() {
-        if usesAutoMixEngine {
-            // The engine prepares the next track itself, whole, into its own
-            // cache; the song-cache prefetcher would download it a second time.
-            queuePrefetcher.update(nil)
-            autoMixBackend?.schedulePrefetch()
-            return
-        }
-        guard isPlaying, !isBuffering, SettingsManager.shared.enableAudioCache, let current = currentTrack,
-              QueuePrefetcher.permits(network: networkState, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)
-        else { queuePrefetcher.update(nil); return }
-        let upcoming = PrefetchLimits().window(nextCandidates().map(\.track))
-        guard !upcoming.isEmpty else { queuePrefetcher.update(nil); return }
-        let scope = offlineAccountScope
-        let pending = Set(DownloadManager.shared.pendingJobs.filter { $0.accountScope == scope }.map(\.track.id))
-        queuePrefetcher.update(.init(scope: scope, currentTrackID: current.id, tracks: upcoming,
-                                     quality: SettingsManager.shared.audioQuality.rawValue,
-                                     allowsUnblock: SettingsManager.shared.canResolveUnblockedTracks,
-                                     pendingDownloadTrackIDs: pending))
+        // The engine prepares the next track itself, whole, into its own
+        // cache; the song-cache prefetcher would download it a second time.
+        autoMixBackend?.schedulePrefetch()
     }
 
     /// A downloaded copy of the track. Online it must match the chosen quality
@@ -1883,29 +1866,25 @@ final class PlayerService: ObservableObject {
 
 // MARK: - AutoMix on iOS (#222)
 
-/// While AutoMix is on, the song plays through the dual-deck engine
-/// (`AutoMixPlaybackBackend`) instead of `AVPlayer`: the same gapless and
-/// planned hand-overs as macOS. Everything above stays the player — queue,
-/// source resolution (downloads, song cache, third-party sources, the failure
-/// retries), lyrics, scrobbling, Now Playing — and only the last step, putting
-/// the resolved source on a player, branches. With AutoMix off none of this
-/// runs and the `AVPlayer` path is exactly what it was.
+/// The dual-deck engine (`AutoMixPlaybackBackend`) is the iOS player in both
+/// modes: it gives ordinary playback the same gapless hand-over macOS has, and
+/// with AutoMix on the planned/beat-matched hand-overs on top. Everything above
+/// stays the player — queue, source resolution (downloads, song cache,
+/// third-party sources, the failure retries), lyrics, scrobbling, Now Playing —
+/// and only the last step, putting the resolved source on a player, branches.
+/// With AutoMix off the backend's `Settings.current` turns transitions,
+/// analysis and loudness compensation off, so every seam is plain `.gapless`.
 extension PlayerService: AutoMixPlaybackHost {
 
     private func observeAutoMixSettings() {
         let settings = SettingsManager.shared
-        usesAutoMixEngine = settings.automixEnabled
+        usesAutoMixEngine = true
+        // AutoMix only changes the seam policy and analysis, never the player.
         // `@Published` fires before the value lands; act on the stored value.
-        settings.$automixEnabled
-            .removeDuplicates()
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                self?.handleBackendModeChange(toEngine: SettingsManager.shared.automixEnabled)
-            }
-            .store(in: &autoMixObservations)
-        settings.$automixTransitionsEnabled.map { _ in }
-            .merge(with: settings.$loudnessCompensationEnabled.map { _ in })
-            .dropFirst(2)
+        settings.$automixEnabled.map { _ in }
+            .merge(with: settings.$automixTransitionsEnabled.map { _ in },
+                   settings.$loudnessCompensationEnabled.map { _ in })
+            .dropFirst(3)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] in self?.autoMixBackend?.settingsDidChange() }
             .store(in: &autoMixObservations)
@@ -1979,45 +1958,6 @@ extension PlayerService: AutoMixPlaybackHost {
             let megabytes = await settings.effectiveAudioCacheSizeMB()
             await EngineAudioCache.shared.setLimitBytes(
                 AutoMixPlaybackBackend.engineCacheLimitBytes(songCacheMB: megabytes))
-        }
-    }
-
-    /// AutoMix was turned on or off: hand the song to the other player at the
-    /// position it had reached, paused or playing as it was.
-    private func handleBackendModeChange(toEngine: Bool) {
-        guard toEngine != usesAutoMixEngine else { return }
-        let track = currentTrack
-        let wasPlaying = isPlaying
-        let position = max(0, livePlaybackTime)
-        // A download keeps its lease across the switch, so the restart cannot
-        // lose the file to a delete in between.
-        let capturedLease = offlinePlaybackLease
-        offlinePlaybackLease = nil
-
-        resolveGeneration += 1
-        pendingAudioResourceLoader?.cancel()
-        pendingAudioResourceLoader = nil
-        itemStatusObservation?.invalidate()
-        itemStatusObservation = nil
-        engine.pause()
-        engine.replaceCurrentItem(with: nil)
-        releaseCurrentPlaybackResources()
-        releaseRetiringLeases()
-        if !toEngine { autoMixBackend?.suspend() }
-        usesAutoMixEngine = toEngine
-        if toEngine { makeAutoMixBackendIfNeeded() }
-        scheduleUpdatePrefetch()
-
-        if let track, wasPlaying {
-            let resumeAt = duration > 1 ? min(position, duration - 1) : position
-            restartPreservingScrobble(track, localLease: capturedLease, resumeAt: resumeAt)
-        } else {
-            if let capturedLease { Task { try? await OfflineStore.shared.release(capturedLease) } }
-            progress = position
-            isPlaying = false
-            isBuffering = false
-            AudioSpectrum.shared.reset()
-            NowPlayingManager.shared.updateElapsed(position, rate: 0)
         }
     }
 

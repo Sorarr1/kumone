@@ -166,10 +166,12 @@ final class IOSMiniPlayerView: UIView {
 private final class SummaryControl: UIControl {
     private let artwork = ArtworkImageView()
     private let artworkShadow = UIView()
-    private let titleLabel = UILabel()
+    private let titleView = MarqueeTextView(text: "", fontSize: 13, weight: .semibold)
     private let artistLabel = UILabel()
     private let labels = UIStackView()
     private var artworkSize: NSLayoutConstraint!
+    private var titleHeight: NSLayoutConstraint!
+    private var titleSize: CGFloat = 13
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -186,17 +188,17 @@ private final class SummaryControl: UIControl {
         artwork.isUserInteractionEnabled = false
         artworkShadow.addPinnedSubview(artwork)
 
-        titleLabel.textColor = .label
         artistLabel.textColor = .secondaryLabel
-        for label in [titleLabel, artistLabel] {
-            label.numberOfLines = 1
-            label.lineBreakMode = .byTruncatingTail
-            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        }
+        artistLabel.numberOfLines = 1
+        artistLabel.lineBreakMode = .byTruncatingTail
+        artistLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        titleView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        titleView.translatesAutoresizingMaskIntoConstraints = false
+        artistLabel.translatesAutoresizingMaskIntoConstraints = false
         labels.axis = .vertical
-        labels.alignment = .leading
+        labels.alignment = .fill
         labels.isUserInteractionEnabled = false
-        labels.addArrangedSubview(titleLabel)
+        labels.addArrangedSubview(titleView)
         labels.addArrangedSubview(artistLabel)
 
         artworkShadow.translatesAutoresizingMaskIntoConstraints = false
@@ -204,8 +206,11 @@ private final class SummaryControl: UIControl {
         addSubview(artworkShadow)
         addSubview(labels)
         artworkSize = artworkShadow.widthAnchor.constraint(equalToConstant: 32)
+        titleHeight = titleView.heightAnchor.constraint(
+            equalToConstant: ceil(UIFont.systemFont(ofSize: titleSize, weight: .semibold).lineHeight))
         NSLayoutConstraint.activate([
             artworkSize,
+            titleHeight,
             artworkShadow.heightAnchor.constraint(equalTo: artworkShadow.widthAnchor),
             artworkShadow.leadingAnchor.constraint(equalTo: leadingAnchor),
             artworkShadow.topAnchor.constraint(equalTo: topAnchor),
@@ -224,13 +229,15 @@ private final class SummaryControl: UIControl {
 
     func apply(inline: Bool) {
         artworkSize.constant = inline ? 28 : 32
-        titleLabel.font = .systemFont(ofSize: inline ? 10 : 13, weight: .semibold)
+        titleSize = inline ? 10 : 13
+        titleView.update(text: titleView.currentText, fontSize: titleSize, weight: .semibold)
+        titleHeight.constant = ceil(UIFont.systemFont(ofSize: titleSize, weight: .semibold).lineHeight)
         artistLabel.font = .systemFont(ofSize: inline ? 8 : 10)
         labels.spacing = inline ? 2 : 3
     }
 
     func show(_ track: Track?) {
-        titleLabel.text = track?.name ?? ""
+        titleView.update(text: track?.name ?? "", fontSize: titleSize, weight: .semibold)
         artistLabel.text = track?.playerSubtitle ?? ""
         artwork.setURL(track?.album.picUrl?.resizedImageURL(128))
     }

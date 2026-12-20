@@ -576,8 +576,9 @@ final class NowPlayingVIPBadge: UILabel {
 
 // MARK: - Artist / album links
 
-/// `NowPlayingTrackDestinationLinks`: "A / B — Album" on one line, each name
-/// opening its page. One label (truncating as a whole), hit-tested per name.
+/// `NowPlayingTrackDestinationLinks`: "A / B — Album" on one fixed line. A tap
+/// opens a sheet with the album and every artist, so truncation never hides a
+/// destination.
 final class NowPlayingDestinationLinksLabel: UILabel {
     private enum Link { case artist(Int, String), album(Int, String), radio(Int, String) }
     private var links: [(range: NSRange, link: Link)] = []
@@ -656,9 +657,10 @@ final class NowPlayingDestinationLinksLabel: UILabel {
             links.append((NSRange(location: start, length: text.length - start), .album(track.album.id, track.album.name)))
         }
         attributedText = text
-        isAccessibilityElement = links.isEmpty
+        isAccessibilityElement = true
         accessibilityLabel = text.string
-        accessibilityCustomActions = links.map { entry in
+        accessibilityTraits = links.isEmpty ? .staticText : .button
+        accessibilityCustomActions = links.isEmpty ? nil : links.map { entry in
             let name: String
             switch entry.link {
             case .artist(_, let artist): name = String(localized: "打开歌手：\(artist)")
@@ -670,7 +672,6 @@ final class NowPlayingDestinationLinksLabel: UILabel {
                 return true
             }
         }
-        if !links.isEmpty { isAccessibilityElement = true }
     }
 
     private func open(_ link: Link) {
@@ -681,28 +682,48 @@ final class NowPlayingDestinationLinksLabel: UILabel {
         }
     }
 
+    /// Fixed one-line display; a tap opens the complete destination list so
+    /// artists or the album cut off by truncation stay reachable.
     @objc private func handleTap(_ tap: UITapGestureRecognizer) {
-        guard let attributedText, !links.isEmpty else { return }
-        let storage = NSTextStorage(attributedString: attributedText)
-        let manager = NSLayoutManager()
-        let container = NSTextContainer(size: CGSize(width: bounds.width, height: .greatestFiniteMagnitude))
-        container.lineFragmentPadding = 0
-        container.maximumNumberOfLines = 1
-        container.lineBreakMode = .byTruncatingTail
-        manager.addTextContainer(container)
-        storage.addLayoutManager(manager)
-        let used = manager.usedRect(for: container)
-        var point = tap.location(in: self)
-        switch textAlignment {
-        case .center: point.x -= (bounds.width - used.width) / 2
-        case .right: point.x -= bounds.width - used.width
-        default: break
+        guard let track, let presenter = presentationAnchor ?? owningViewController, !links.isEmpty else { return }
+        let sheet = UIAlertController(title: track.name, message: nil, preferredStyle: .actionSheet)
+        sheet.overrideUserInterfaceStyle = isInNowPlaying ? .dark : .unspecified
+        for link in orderedLinks() {
+            sheet.addAction(UIAlertAction(title: menuTitle(for: link), style: .default) { [weak self] _ in
+                self?.open(link)
+            })
         }
-        point.y = used.midY
-        // A few points of slop so the short " / " gaps still land on a name.
-        let index = manager.characterIndex(for: point, in: container, fractionOfDistanceBetweenInsertionPoints: nil)
-        guard let entry = links.first(where: { NSLocationInRange(index, $0.range) }) else { return }
-        open(entry.link)
+        sheet.addAction(UIAlertAction(title: String(localized: "取消"), style: .cancel))
+        if let popover = sheet.popoverPresentationController {
+            popover.sourceView = self
+            popover.sourceRect = bounds
+            popover.permittedArrowDirections = [.up, .down]
+        }
+        presenter.present(sheet, animated: true)
+    }
+
+    /// Album first, then every artist, then a podcast — the same order as the
+    /// song's long-press menu.
+    private func orderedLinks() -> [Link] {
+        var albums: [Link] = []
+        var artists: [Link] = []
+        var radios: [Link] = []
+        for entry in links {
+            switch entry.link {
+            case .album(_, _): albums.append(entry.link)
+            case .artist(_, _): artists.append(entry.link)
+            case .radio(_, _): radios.append(entry.link)
+            }
+        }
+        return albums + artists + radios
+    }
+
+    private func menuTitle(for link: Link) -> String {
+        switch link {
+        case .artist(_, let artist): return String(localized: "查看歌手：\(artist)")
+        case .album(_, _): return String(localized: "查看专辑")
+        case .radio(_, _): return String(localized: "查看播客")
+        }
     }
 }
 
@@ -722,7 +743,10 @@ final class NowPlayingTrackMetaView: UIView {
         titleLabel.font = titleFont
         titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.textColor = .white
+        titleLabel.numberOfLines = 2
         titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.isUserInteractionEnabled = true
+        titleLabel.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(copyTitle(_:))))
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         links.linkFont = linksFont
         links.linkColor = linksColor
@@ -758,6 +782,12 @@ final class NowPlayingTrackMetaView: UIView {
         vip.isHidden = track?.fee != 1
         links.show(track)
         links.isHidden = track == nil
+    }
+
+    @objc private func copyTitle(_ press: UILongPressGestureRecognizer) {
+        guard press.state == .began, let title = titleLabel.text, !title.isEmpty else { return }
+        Platform.copyToPasteboard(string: title)
+        ToastCenter.shared.show(String(localized: "歌名已复制"))
     }
 }
 
