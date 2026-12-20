@@ -577,23 +577,34 @@ final class NowPlayingVIPBadge: UILabel {
 // MARK: - Artist / album links
 
 /// `NowPlayingTrackDestinationLinks`: "A / B — Album" on one fixed line. A tap
-/// opens a sheet with the album and every artist, so truncation never hides a
-/// destination.
-final class NowPlayingDestinationLinksLabel: UILabel {
+/// opens the native context-menu style destination list anchored to this row,
+/// so long names wrap like the song long-press menu instead of widening a
+/// full-screen action sheet.
+final class NowPlayingDestinationLinksLabel: UIButton {
     private enum Link { case artist(Int, String), album(Int, String), radio(Int, String) }
     private var links: [(range: NSRange, link: Link)] = []
     var linkFont: UIFont = .systemFont(ofSize: 13) { didSet { rebuild() } }
     /// When set, the links follow Dynamic Type in this style.
     var textStyle: UIFont.TextStyle? { didSet { applyTextStyle() } }
     var linkColor: UIColor = UIColor.white.withAlphaComponent(0.62) { didSet { rebuild() } }
+    /// Kept as a property because `NowPlayingTrackMetaView` uses it for its
+    /// centred layouts. `UIButton` has no `textAlignment` of its own.
+    var textAlignment: NSTextAlignment = .natural {
+        didSet {
+            titleLabel?.textAlignment = textAlignment
+            contentHorizontalAlignment = textAlignment == .center ? .center : .leading
+        }
+    }
     private var track: Track?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        numberOfLines = 1
-        lineBreakMode = .byTruncatingTail
-        isUserInteractionEnabled = true
-        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleTap(_:))))
+        titleLabel?.numberOfLines = 1
+        titleLabel?.lineBreakMode = .byTruncatingTail
+        titleLabel?.adjustsFontForContentSizeCategory = true
+        titleLabel?.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        contentHorizontalAlignment = .leading
+        showsMenuAsPrimaryAction = true
         accessibilityIdentifier = "nowPlayingDestinationLinks"
     }
 
@@ -620,8 +631,12 @@ final class NowPlayingDestinationLinksLabel: UILabel {
     private func rebuild() {
         links = []
         guard let track else {
-            attributedText = nil
-            accessibilityElements = nil
+            setAttributedTitle(nil, for: .normal)
+            menu = nil
+            showsMenuAsPrimaryAction = false
+            isAccessibilityElement = false
+            accessibilityLabel = nil
+            accessibilityCustomActions = nil
             return
         }
         let attributes: [NSAttributedString.Key: Any] = [.font: linkFont, .foregroundColor: linkColor]
@@ -656,10 +671,13 @@ final class NowPlayingDestinationLinksLabel: UILabel {
             text.append(NSAttributedString(string: track.album.name, attributes: attributes))
             links.append((NSRange(location: start, length: text.length - start), .album(track.album.id, track.album.name)))
         }
-        attributedText = text
+        setAttributedTitle(text, for: .normal)
+        titleLabel?.textAlignment = textAlignment
         isAccessibilityElement = true
         accessibilityLabel = text.string
         accessibilityTraits = links.isEmpty ? .staticText : .button
+        showsMenuAsPrimaryAction = !links.isEmpty
+        menu = links.isEmpty ? nil : UIMenu(children: menuActions())
         accessibilityCustomActions = links.isEmpty ? nil : links.map { entry in
             let name: String
             switch entry.link {
@@ -682,24 +700,28 @@ final class NowPlayingDestinationLinksLabel: UILabel {
         }
     }
 
-    /// Fixed one-line display; a tap opens the complete destination list so
-    /// artists or the album cut off by truncation stay reachable.
-    @objc private func handleTap(_ tap: UITapGestureRecognizer) {
-        guard let track, let presenter = presentationAnchor ?? owningViewController, !links.isEmpty else { return }
-        let sheet = UIAlertController(title: track.name, message: nil, preferredStyle: .actionSheet)
-        sheet.overrideUserInterfaceStyle = isInNowPlaying ? .dark : .unspecified
-        for link in orderedLinks() {
-            sheet.addAction(UIAlertAction(title: menuTitle(for: link), style: .default) { [weak self] _ in
+    /// Fixed one-line display; a tap opens the same native menu style as the
+    /// song's long-press menu, anchored to this row. `UIMenu` constrains its
+    /// own width and wraps long artist names instead of taking the screen.
+    private func menuActions() -> [UIMenuElement] {
+        orderedLinks().map { link in
+            let title: String
+            let symbol: String
+            switch link {
+            case .artist(_, let artist):
+                title = String(localized: "查看歌手：\(artist)")
+                symbol = "person"
+            case .album(_, _):
+                title = String(localized: "查看专辑")
+                symbol = "square.stack"
+            case .radio(_, _):
+                title = String(localized: "查看播客")
+                symbol = "mic"
+            }
+            return UIAction(title: title, image: UIImage(systemName: symbol)) { [weak self] _ in
                 self?.open(link)
-            })
+            }
         }
-        sheet.addAction(UIAlertAction(title: String(localized: "取消"), style: .cancel))
-        if let popover = sheet.popoverPresentationController {
-            popover.sourceView = self
-            popover.sourceRect = bounds
-            popover.permittedArrowDirections = [.up, .down]
-        }
-        presenter.present(sheet, animated: true)
     }
 
     /// Album first, then every artist, then a podcast — the same order as the
@@ -716,14 +738,6 @@ final class NowPlayingDestinationLinksLabel: UILabel {
             }
         }
         return albums + artists + radios
-    }
-
-    private func menuTitle(for link: Link) -> String {
-        switch link {
-        case .artist(_, let artist): return String(localized: "查看歌手：\(artist)")
-        case .album(_, _): return String(localized: "查看专辑")
-        case .radio(_, _): return String(localized: "查看播客")
-        }
     }
 }
 
