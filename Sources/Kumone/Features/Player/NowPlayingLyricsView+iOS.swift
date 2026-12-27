@@ -576,22 +576,21 @@ final class NowPlayingLyricsView: UIView, UIScrollViewDelegate, UIGestureRecogni
         }
         // Restyle the two lines whose state flipped; move every live line to
         // its new place on one spring.
-        var restyled: [(LineCell, CGFloat, Bool)] = []
+        var restyled: [(LineCell, CGFloat)] = []
         for changed in [previous, resolved].compactMap({ $0 }) {
             guard let cell = cells[changed] else { continue }
             let oldSize = cell.lineView.style.size
-            let oldBreaks = cell.lineView.lineBreaks
             let active = changed == resolved
             cell.lineView.style = style(active: active)
             configureWipe(cell, active: active, line: lines[changed])
             cell.lineView.renderIfNeeded()
             cell.accessibilityTraits = isSynced ? .button : .staticText
             cell.accessibilityTraits.formUnion(active ? .selected : [])
-            restyled.append((cell, oldSize / max(cell.lineView.style.size, 1), cell.lineView.lineBreaks == oldBreaks))
+            restyled.append((cell, oldSize / max(cell.lineView.style.size, 1)))
         }
         let place = {
             for (index, cell) in self.cells { cell.frame = self.frames[index] }
-            for (cell, _, _) in restyled {
+            for (cell, _) in restyled {
                 let active = cell.index == resolved
                 cell.alpha = self.lineOpacity(active: active)
                 cell.applyScale(self.lineScale(active: active))
@@ -600,17 +599,14 @@ final class NowPlayingLyricsView: UIView, UIScrollViewDelegate, UIGestureRecogni
         if animate {
             // Start each restyled line at the size it was drawn at, so the
             // re-rendered text grows / shrinks into place instead of jumping.
-            for (cell, ratio, sameWrap) in restyled {
+            // Do not cross-fade the two renderings: `CATransition` snapshots
+            // the old bitmap and stretches it through the changing bounds,
+            // which in landscape karaoke (21→32 pt plus the shadow padding)
+            // shows as a second, dim copy of the active line dropping out of
+            // place. The scale animation already carries the size change.
+            for (cell, ratio) in restyled {
                 let active = cell.index == resolved
                 cell.applyScale(lineScale(active: !active) * ratio)
-                // A line that wraps differently in its new size can't
-                // cross-fade: the two renderings sit over each other as
-                // doubled text. It switches at once and only scales.
-                guard sameWrap else { continue }
-                let fade = CATransition()
-                fade.type = .fade
-                fade.duration = 0.2
-                cell.lineView.layer.add(fade, forKey: "restyle")
             }
             let (response, damping): (CGFloat, CGFloat) = {
                 switch kind {
