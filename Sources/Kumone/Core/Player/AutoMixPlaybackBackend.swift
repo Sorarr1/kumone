@@ -804,6 +804,28 @@ final class AutoMixPlaybackBackend {
         let planned = TransitionPlanner.plan(
             outgoing: outgoing, incoming: incoming, stems: .none,
             config: config, context: context)
+        // The structural planner enters the incoming track at its first core
+        // section (`inPointChoice`: the end of the intro / start of the first
+        // verse or drop). On pop songs that point is commonly 20–35 s in, so
+        // a beat-matched or crossfaded hand-over lands in the middle of the
+        // next song and the listener never hears its intro. Keep the advanced
+        // hand-over only when it actually starts the next track at its
+        // beginning; otherwise use the ordinary tail crossfade, which enters
+        // at `inPoint == 0`. Album-in-sequence gapless must stay untouched.
+        let plannedInPoint: TimeInterval
+        switch planned.plan {
+        case .beatMatched(let matched): plannedInPoint = matched.inPoint
+        case .crossfade(_, _, let inPoint): plannedInPoint = inPoint
+        case .gapless: plannedInPoint = 0
+        }
+        if !context.albumSequential, plannedInPoint > 1 {
+            let fallback = AutoMixPlanning.fallbackPlan(outgoingDuration: duration ?? 0,
+                                                        albumSequential: false,
+                                                        config: config)
+            PlaybackJournal.note("automix intro-preserving fallback "
+                                 + "plannedInPoint=\(String(format: "%.2f", plannedInPoint))")
+            return fallback
+        }
         return AutoMixPlanning.vettingScore(planned, outgoing: outgoing, incoming: incoming,
                                             outgoingURL: currentLocalURL).planned
     }

@@ -130,6 +130,14 @@ final class PlayerService: ObservableObject {
     @Published private(set) var isTrial = false
     let clock = PlaybackClock()
     let lyricsCursor = LyricsCursor()
+    /// Fires when playback restarts a finished song at 0 in place, so lyric
+    /// views can jump to the top immediately instead of waiting for the load
+    /// of a fresh lyrics value or a slow scroll animation.
+    let lyricsRestart = PassthroughSubject<Void, Never>()
+    /// The current track played to its end and the queue had nowhere to go
+    /// (repeat off, last song). The deck is still loaded on its last samples,
+    /// so a plain resume would play ~0.1 s and stop again; Play restarts it.
+    private var currentTrackDidFinish = false
     let sleepTimer = SleepTimer()
     /// Passthrough to the clock so existing `progress` reads/writes keep working.
     var progress: TimeInterval {
@@ -458,7 +466,28 @@ final class PlayerService: ObservableObject {
         if isPlaying {
             pause()
             return
-        } else if usesAutoMixEngine {
+        }
+        let didReachEnd = currentTrackDidFinish || (duration > 0 && progress >= duration - 0.25)
+        if usesAutoMixEngine {
+            if didReachEnd {
+                currentTrackDidFinish = false
+                if autoMixBackend?.restartCurrent() == true {
+                    progress = 0
+                    updateLyricsCursor(at: 0)
+                    isPlaying = true
+                    scrobbled = false
+                    startScrobbled = false
+                    NowPlayingManager.shared.updateElapsed(0, rate: 1)
+                    lyricsRestart.send()
+                    scrobbleStartIfNeeded()
+                    autoMixBackend?.schedulePrefetch()
+                    persistState()
+                    return
+                }
+                startPlaying(track, resumeAt: 0)
+                lyricsRestart.send()
+                return
+            }
             guard let backend = autoMixBackend, backend.isLoaded else {
                 // Restored session or a player switch while paused.
                 startPlaying(track, resumeAt: progress)
@@ -467,6 +496,11 @@ final class PlayerService: ObservableObject {
             backend.resume(from: progress)
             isPlaying = true
             scrobbleStartIfNeeded()
+        } else if didReachEnd {
+            currentTrackDidFinish = false
+            startPlaying(track, resumeAt: 0)
+            lyricsRestart.send()
+            return
         } else if engine.currentItem == nil {
             // Restored session: re-resolve the source.
             startPlaying(track, resumeAt: progress)
@@ -524,6 +558,7 @@ final class PlayerService: ObservableObject {
 
     func seek(to seconds: TimeInterval, completion: (@MainActor () -> Void)? = nil) {
         let target = duration > 0 ? min(max(seconds, 0), duration) : max(seconds, 0)
+        currentTrackDidFinish = false
         progress = target
         updateLyricsCursor(at: target)
         if usesAutoMixEngine {
@@ -737,6 +772,7 @@ final class PlayerService: ObservableObject {
                     ToastCenter.shared.show(String(localized: "已经是最后一首了"))
                 } else {
                     isPlaying = false
+                    currentTrackDidFinish = true
                     NowPlayingManager.shared.updateElapsed(progress, rate: 0)
                 }
                 return
@@ -771,15 +807,18 @@ final class PlayerService: ObservableObject {
                     // A drained stream cannot restart in place; the second
                     // pass usually finds the file its mirror committed.
                     startPlaying(track)
+                    lyricsRestart.send()
                     return
                 }
                 isPlaying = true
                 NowPlayingManager.shared.updateElapsed(0, rate: 1)
+                lyricsRestart.send()
                 return
             }
             seek(to: 0)
             engine.play()
             isPlaying = true
+            lyricsRestart.send()
             return
         }
         advanceToNext(userInitiated: false)
@@ -793,6 +832,7 @@ final class PlayerService: ObservableObject {
         offlineScan = nil
         offlineScanID = UUID()
         offlineIssue = nil
+        currentTrackDidFinish = false
         currentWasAdvanced = pendingAutoAdvance
         pendingAutoAdvance = false
         pendingAudioResourceLoader?.cancel()
@@ -2290,6 +2330,7 @@ extension PlayerService: AutoMixPlaybackHost {
         isBuffering = false
         consecutiveFailures = 0
         isPlaying = true
+        currentTrackDidFinish = false
         progress = position
         duration = length
         lyrics = nil
