@@ -127,6 +127,9 @@ final class NowPlayingLyricsView: UIView, UIScrollViewDelegate, UIGestureRecogni
         player.$lyrics
             .sinkOnMain { [weak self] lyrics in self?.setLyrics(lyrics) }
             .store(in: &bag)
+        player.lyricsRestart
+            .sinkOnMain { [weak self] in self?.resetToTopImmediately() }
+            .store(in: &bag)
         player.$currentTrack.map { $0?.id }.removeDuplicates().dropFirst()
             .sinkOnMain { [weak self] _ in self?.trackChanged() }
             .store(in: &bag)
@@ -397,14 +400,16 @@ final class NowPlayingLyricsView: UIView, UIScrollViewDelegate, UIGestureRecogni
         guide.frame = CGRect(x: horizontalPadding, y: bounds.midY - 10, width: max(bounds.width - horizontalPadding * 2, 0), height: 20)
 
         guard bounds.width > 0, bounds.height > 0 else { return }
-        if measuredWidth != bounds.width {
+        let widthChanged = measuredWidth != bounds.width
+        let heightChanged = measuredHeight != bounds.height
+        if widthChanged {
             measuredWidth = bounds.width
             measuredHeight = bounds.height
             measureAll()
             recomputeFrames()
             for (_, cell) in cells { recycle(cell) }
             cells.removeAll()
-        } else if measuredHeight != bounds.height {
+        } else if heightChanged {
             measuredHeight = bounds.height
             recomputeFrames()
         }
@@ -412,6 +417,20 @@ final class NowPlayingLyricsView: UIView, UIScrollViewDelegate, UIGestureRecogni
         if needsAdoptCursor, !lines.isEmpty {
             needsAdoptCursor = false
             adoptCursor()
+        } else if (widthChanged || heightChanged), kind != .minimal, !isUserScrolling,
+                  let activeIndex, frames.indices.contains(activeIndex) {
+            // Rotating into the classic two-column page (and switching from
+            // minimal mode) can settle the lyrics area's height over several
+            // layout passes after `adoptCursor` already ran. The frames array
+            // follows the new insets/width; the existing cells and scroll
+            // offset must follow it too, or the first line change animates
+            // cells from the previous geometry and looks like a lyric falling
+            // through the list.
+            scrollAnimator?.stopAnimation(true)
+            scrollAnimator = nil
+            for (index, cell) in cells { cell.frame = frames[index] }
+            scrollView.contentOffset = targetOffset(for: activeIndex)
+            updateVisibleCells()
         }
     }
 
@@ -596,7 +615,15 @@ final class NowPlayingLyricsView: UIView, UIScrollViewDelegate, UIGestureRecogni
                 cell.applyScale(self.lineScale(active: active))
             }
         }
-        if animate {
+        // Classic does not animate cell frames. A line that wraps to an extra
+        // row on becoming active grows by half a row or more, and a recycled
+        // cell entering during that spring was observed sliding from the top
+        // of the column to its row (“falling lyrics”). Snap every cell to the
+        // new layout and let the independent contentOffset spring carry the
+        // whole column upward; the active line still scales/restyles, but no
+        // cell can travel across the viewport.
+        let animateFrames = animate && kind != .classic
+        if animateFrames {
             // Start each restyled line at the size it was drawn at, so the
             // re-rendered text grows / shrinks into place instead of jumping.
             // Do not cross-fade the two renderings: `CATransition` snapshots
@@ -690,6 +717,25 @@ final class NowPlayingLyricsView: UIView, UIScrollViewDelegate, UIGestureRecogni
         let maxOffset = max(scrollView.contentSize.height - scrollView.bounds.height, 0)
         let y = min(max(frame.midY - scrollView.bounds.height / 2, 0), maxOffset)
         return CGPoint(x: 0, y: y.rounded())
+    }
+
+    /// Playback restarted a finished song at 0 (repeat-one or Play after the
+    /// queue's last track). Jump the list to the first line right away; do not
+    /// wait for a fresh `$lyrics` value or let the previous spring animate
+    /// from the final line back to the top.
+    private func resetToTopImmediately() {
+        resumeTask?.cancel()
+        resumeTask = nil
+        scrollAnimator?.stopAnimation(true)
+        scrollAnimator = nil
+        clearSelection()
+        guard bounds.width > 0, bounds.height > 0, !lines.isEmpty else {
+            needsAdoptCursor = true
+            scrollView.contentOffset = .zero
+            return
+        }
+        needsAdoptCursor = false
+        adoptCursor()
     }
 
     /// Jumps to the line the song is on (no animation) when the list
