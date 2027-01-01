@@ -176,6 +176,7 @@ final class NowPlayingLyricsView: UIView, UIScrollViewDelegate, UIGestureRecogni
         } else {
             // Leaving the screen ends any hold, as the SwiftUI list did on
             // disappear: the next visit follows the song again.
+            stopScrollAnimation()
             resumeTask?.cancel()
             isUserScrolling = false
             clearSelection()
@@ -210,6 +211,7 @@ final class NowPlayingLyricsView: UIView, UIScrollViewDelegate, UIGestureRecogni
     }
 
     private func trackChanged() {
+        stopScrollAnimation()
         resumeTask?.cancel()
         isUserScrolling = false
         suppressesAutoScroll = false
@@ -254,9 +256,9 @@ final class NowPlayingLyricsView: UIView, UIScrollViewDelegate, UIGestureRecogni
     }
 
     private func rebuildContents(remeasure: Bool) {
+        stopScrollAnimation()
         contents = lines.map(content(for:))
-        for (_, cell) in cells { recycle(cell) }
-        cells.removeAll()
+        recycleAllCells()
         if remeasure { measuredWidth = -1 }
         activeHeights.removeAll()
         setNeedsLayout()
@@ -402,34 +404,25 @@ final class NowPlayingLyricsView: UIView, UIScrollViewDelegate, UIGestureRecogni
         guard bounds.width > 0, bounds.height > 0 else { return }
         let widthChanged = measuredWidth != bounds.width
         let heightChanged = measuredHeight != bounds.height
-        if widthChanged {
+        if widthChanged || heightChanged {
+            stopScrollAnimation()
             measuredWidth = bounds.width
             measuredHeight = bounds.height
-            measureAll()
-            recomputeFrames()
-            for (_, cell) in cells { recycle(cell) }
-            cells.removeAll()
-        } else if heightChanged {
-            measuredHeight = bounds.height
-            recomputeFrames()
+            UIView.performWithoutAnimation {
+                if widthChanged {
+                    measureAll()
+                    recycleAllCells()
+                }
+                recomputeFrames()
+                for (index, cell) in cells { cell.frame = frames[index] }
+            }
         }
-        updateVisibleCells()
         if needsAdoptCursor, !lines.isEmpty {
             needsAdoptCursor = false
             adoptCursor()
-        } else if (widthChanged || heightChanged), kind != .minimal, !isUserScrolling,
-                  let activeIndex, frames.indices.contains(activeIndex) {
-            // Rotating into the classic two-column page (and switching from
-            // minimal mode) can settle the lyrics area's height over several
-            // layout passes after `adoptCursor` already ran. The frames array
-            // follows the new insets/width; the existing cells and scroll
-            // offset must follow it too, or the first line change animates
-            // cells from the previous geometry and looks like a lyric falling
-            // through the list.
-            scrollAnimator?.stopAnimation(true)
-            scrollAnimator = nil
-            for (index, cell) in cells { cell.frame = frames[index] }
-            scrollView.contentOffset = targetOffset(for: activeIndex)
+        } else if (widthChanged || heightChanged), shouldFollow, let activeIndex {
+            scroll(to: activeIndex, animation: nil)
+        } else {
             updateVisibleCells()
         }
     }
@@ -497,23 +490,39 @@ final class NowPlayingLyricsView: UIView, UIScrollViewDelegate, UIGestureRecogni
     }
 
     private func updateVisibleCells() {
+        // UIKit sets the model contentOffset to the animation's destination
+        // right away (and calls scrollViewDidScroll inside that transaction).
+        // The old viewport is still on screen. Don't recycle or repurpose its
+        // cells until the animation is over.
+        guard scrollAnimator == nil else { return }
         let wanted = indices(in: liveRect)
-        for (index, cell) in cells where !wanted.contains(index) {
-            recycle(cell)
-            cells[index] = nil
+        UIView.performWithoutAnimation {
+            for (index, cell) in cells where !wanted.contains(index) {
+                recycle(cell)
+                cells[index] = nil
+            }
         }
-        for index in wanted where cells[index] == nil {
-            let cell = dequeue()
-            configure(cell, at: index)
-            cells[index] = cell
+        addMissingCells(in: wanted)
+    }
+
+    private func addMissingCells(in indices: Range<Int>) {
+        UIView.performWithoutAnimation {
+            for index in indices where cells[index] == nil {
+                let cell = pool.popLast() ?? LineCell()
+                cell.isHidden = true
+                scrollView.addSubview(cell)
+                configure(cell, at: index)
+                cell.isHidden = false
+                cells[index] = cell
+            }
         }
     }
 
-    private func dequeue() -> LineCell {
-        let cell = pool.popLast() ?? LineCell()
-        cell.isHidden = false
-        if cell.superview !== scrollView { scrollView.addSubview(cell) }
-        return cell
+    private func recycleAllCells() {
+        UIView.performWithoutAnimation {
+            for cell in cells.values { recycle(cell) }
+            cells.removeAll()
+        }
     }
 
     private func recycle(_ cell: LineCell) {
@@ -522,6 +531,7 @@ final class NowPlayingLyricsView: UIView, UIScrollViewDelegate, UIGestureRecogni
         cell.isHidden = true
         cell.layer.removeAllAnimations()
         cell.lineView.layer.removeAllAnimations()
+        cell.removeFromSuperview()
         pool.append(cell)
     }
 
@@ -577,15 +587,19 @@ final class NowPlayingLyricsView: UIView, UIScrollViewDelegate, UIGestureRecogni
         let index = isSynced ? index : nil
         let resolved = index.flatMap { lines.indices.contains($0) ? $0 : nil }
         guard resolved != activeIndex else { return }
+        if shouldFollow { stopScrollAnimation() }
         let previous = activeIndex
         activeIndex = resolved
         guard !frames.isEmpty else { return }
         let animate = animated && window != nil && !UIAccessibility.isReduceMotionEnabled
+        // In these columns only the scroll offset moves during a line change;
+        // row frames must not be animated independently of the list.
+        let animateFrames = animate && kind != .classic && kind != .minimal
         let oldFrames = frames
         let live = Set(cells.keys)
         recomputeFrames()
         updateVisibleCells()
-        if animate, oldFrames.count == frames.count {
+        if animateFrames, oldFrames.count == frames.count {
             // Lines that just came alive start where the old layout had them
             // and move with the rest; placed at the new layout straight away
             // they overlapped the lines still on their way there.
@@ -615,14 +629,6 @@ final class NowPlayingLyricsView: UIView, UIScrollViewDelegate, UIGestureRecogni
                 cell.applyScale(self.lineScale(active: active))
             }
         }
-        // Classic does not animate cell frames. A line that wraps to an extra
-        // row on becoming active grows by half a row or more, and a recycled
-        // cell entering during that spring was observed sliding from the top
-        // of the column to its row (“falling lyrics”). Snap every cell to the
-        // new layout and let the independent contentOffset spring carry the
-        // whole column upward; the active line still scales/restyles, but no
-        // cell can travel across the viewport.
-        let animateFrames = animate && kind != .classic
         if animateFrames {
             // Start each restyled line at the size it was drawn at, so the
             // re-rendered text grows / shrinks into place instead of jumping.
@@ -638,7 +644,6 @@ final class NowPlayingLyricsView: UIView, UIScrollViewDelegate, UIGestureRecogni
             let (response, damping): (CGFloat, CGFloat) = {
                 switch kind {
                 case .immersive, .karaoke: return (0.35, 0.85)
-                case .minimal: return (0.28, 0.9)
                 default: return (0.4, 0.8)
                 }
             }()
@@ -680,21 +685,20 @@ final class NowPlayingLyricsView: UIView, UIScrollViewDelegate, UIGestureRecogni
     private func scroll(to index: Int, animation: ScrollAnimation?) {
         guard frames.indices.contains(index), scrollView.bounds.height > 0 else { return }
         let target = targetOffset(for: index)
-        scrollAnimator?.stopAnimation(true)
-        scrollAnimator = nil
-        guard let animation else {
-            scrollView.contentOffset = target
+        stopScrollAnimation()
+        let start = scrollView.contentOffset
+        let viewport = scrollView.bounds.size
+        // For a distant seek, jump instead of instantiating every line the
+        // scroll would fly past. Adjacent lines still follow with the usual spring.
+        guard let animation, start != target, abs(target.y - start.y) <= 2 * viewport.height else {
+            UIView.performWithoutAnimation { scrollView.contentOffset = target }
             updateVisibleCells()
             return
         }
-        // Lines the scroll passes through must exist before it starts.
-        let union = CGRect(origin: scrollView.contentOffset, size: scrollView.bounds.size)
-            .union(CGRect(origin: target, size: scrollView.bounds.size))
-        for index in indices(in: union.insetBy(dx: 0, dy: -100)) where cells[index] == nil {
-            let cell = dequeue()
-            configure(cell, at: index)
-            cells[index] = cell
-        }
+        // Install the swept viewport before starting the animation, with
+        // margin for spring overshoot. None of these cells are rebound mid-scroll.
+        let swept = CGRect(origin: start, size: viewport).union(CGRect(origin: target, size: viewport))
+        addMissingCells(in: indices(in: swept.insetBy(dx: 0, dy: -100)))
         let animator: UIViewPropertyAnimator
         switch animation {
         case let .curve(timing, duration):
@@ -703,13 +707,26 @@ final class NowPlayingLyricsView: UIView, UIScrollViewDelegate, UIGestureRecogni
             animator = UIViewPropertyAnimator(duration: 0, timingParameters: SpringTiming.parameters(response: response, damping: damping))
         }
         animator.isInterruptible = true
-        animator.addAnimations { self.scrollView.contentOffset = target }
-        animator.addCompletion { [weak self] _ in
-            self?.scrollAnimator = nil
-            self?.updateVisibleCells()
+        animator.addAnimations { [weak self] in self?.scrollView.contentOffset = target }
+        animator.addCompletion { [weak self, weak animator] _ in
+            guard let self, let animator, self.scrollAnimator === animator else { return }
+            self.scrollAnimator = nil
+            self.updateVisibleCells()
         }
         scrollAnimator = animator
         animator.startAnimation()
+    }
+
+    private func stopScrollAnimation() {
+        guard let animator = scrollAnimator else { return }
+        // On rapid lyric changes or a drag, continue from what's actually on
+        // screen, not the previous animation's unrendered target offset.
+        let visibleOffset = scrollView.layer.presentation()?.bounds.origin
+        if animator.state == .active { animator.stopAnimation(true) }
+        if let visibleOffset {
+            UIView.performWithoutAnimation { scrollView.contentOffset = visibleOffset }
+        }
+        scrollAnimator = nil
     }
 
     private func targetOffset(for index: Int) -> CGPoint {
@@ -726,8 +743,7 @@ final class NowPlayingLyricsView: UIView, UIScrollViewDelegate, UIGestureRecogni
     private func resetToTopImmediately() {
         resumeTask?.cancel()
         resumeTask = nil
-        scrollAnimator?.stopAnimation(true)
-        scrollAnimator = nil
+        stopScrollAnimation()
         clearSelection()
         guard bounds.width > 0, bounds.height > 0, !lines.isEmpty else {
             needsAdoptCursor = true
@@ -741,6 +757,7 @@ final class NowPlayingLyricsView: UIView, UIScrollViewDelegate, UIGestureRecogni
     /// Jumps to the line the song is on (no animation) when the list
     /// appears or reloads — the next line change may be many seconds away.
     private func adoptCursor() {
+        stopScrollAnimation()
         let index: Int?
         if kind == .minimal {
             index = lyrics?.activeIndex(at: player.clock.progress + 0.2)
@@ -751,15 +768,14 @@ final class NowPlayingLyricsView: UIView, UIScrollViewDelegate, UIGestureRecogni
         if resolved != activeIndex {
             activeIndex = resolved
             recomputeFrames()
-            for (_, cell) in cells { recycle(cell) }
-            cells.removeAll()
+            recycleAllCells()
         }
         if let resolved {
-            scrollView.contentOffset = targetOffset(for: resolved)
+            scroll(to: resolved, animation: nil)
         } else {
-            scrollView.contentOffset = .zero
+            UIView.performWithoutAnimation { scrollView.contentOffset = .zero }
+            updateVisibleCells()
         }
-        updateVisibleCells()
     }
 
     // MARK: Scrolling by hand
@@ -773,8 +789,7 @@ final class NowPlayingLyricsView: UIView, UIScrollViewDelegate, UIGestureRecogni
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
-        scrollAnimator?.stopAnimation(true)
-        scrollAnimator = nil
+        stopScrollAnimation()
         if kind == .minimal {
             settleTask?.cancel()
             settleTask = nil
